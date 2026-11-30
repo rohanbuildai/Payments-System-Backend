@@ -3,7 +3,7 @@ const apiKeyService = require("./api-key.service");
 
 const generateApiKey = async (req, res, next) => {
   try {
-    const { merchantId } = req.params;
+    const { merchantId } = req.auth;
     const { name, environment, expiresAt } = req.body;
 
     const apiKey = await apiKeyService.generateApiKey({
@@ -28,7 +28,8 @@ const generateApiKey = async (req, res, next) => {
 
 const getApiKeyById = async (req, res, next) => {
   try {
-    const { merchantId, keyId } = req.params;
+    const { merchantId } = req.auth;
+    const { keyId } = req.params;
 
     const apiKey = await apiKeyService.getApiKeyById({
       keyId,
@@ -50,8 +51,7 @@ const getApiKeyById = async (req, res, next) => {
 
 const getApiKeysByMerchant = async (req, res, next) => {
   try {
-    const { merchantId } = req.params;
-
+    const { merchantId } = req.auth;
     const filters = req.validatedQuery || {};
 
     const apiKeys = await apiKeyService.getApiKeysByMerchant({
@@ -74,7 +74,8 @@ const getApiKeysByMerchant = async (req, res, next) => {
 
 const revokeApiKey = async (req, res, next) => {
   try {
-    const { merchantId, keyId } = req.params;
+    const { merchantId } = req.auth;
+    const { keyId } = req.params;
 
     const apiKey = await apiKeyService.revokeApiKey({
       keyId,
@@ -93,7 +94,6 @@ const revokeApiKey = async (req, res, next) => {
     next(error);
   }
 };
-
 
 module.exports = {
   generateApiKey,

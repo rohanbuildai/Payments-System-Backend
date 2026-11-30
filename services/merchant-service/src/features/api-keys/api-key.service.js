@@ -1,5 +1,10 @@
 
-const { createApiKey,findApiKeyById,findApiKeysByMerchant,revokeApiKey: revokeApiKeyInDatabase } = require("./api-key.repository");
+const {
+  createApiKey,
+  findApiKeyById,
+  findApiKeysByMerchant,
+  revokeApiKey: revokeApiKeyInDatabase
+} = require("./api-key.repository");
 
 const { findMerchantById } = require("../merchants/merchant.repository");
 
@@ -11,6 +16,15 @@ const {
 
 const { ApiKeyError } = require("./errors/api-key.errors");
 
+const validateMerchantContext = (merchantId) => {
+  if (!merchantId) {
+    throw new ApiKeyError(
+      "Authenticated merchant context is required",
+      "AUTHENTICATION_REQUIRED",
+      401
+    );
+  }
+};
 
 const generateApiKey = async ({
   merchantId,
@@ -18,6 +32,7 @@ const generateApiKey = async ({
   environment,
   expiresAt
 }) => {
+  validateMerchantContext(merchantId);
 
   const existingMerchant = await findMerchantById({
     merchantId
@@ -74,6 +89,8 @@ const generateApiKey = async ({
 };
 
 const getApiKeyById = async ({ keyId, merchantId }) => {
+  validateMerchantContext(merchantId);
+
   const apiKey = await findApiKeyById({
     keyId,
     merchantId
@@ -94,6 +111,8 @@ const getApiKeysByMerchant = async ({
   merchantId,
   filters = {}
 }) => {
+  validateMerchantContext(merchantId);
+
   const apiKeys = await findApiKeysByMerchant(
     merchantId,
     filters
@@ -102,8 +121,8 @@ const getApiKeysByMerchant = async ({
   return apiKeys;
 };
 
-
 const revokeApiKey = async ({ keyId, merchantId }) => {
+  validateMerchantContext(merchantId);
 
   const existingApiKey = await findApiKeyById({
     keyId,
@@ -143,8 +162,8 @@ const revokeApiKey = async ({ keyId, merchantId }) => {
 };
 
 module.exports = {
-  generateApiKey ,
-  getApiKeyById ,
-  getApiKeysByMerchant ,
+  generateApiKey,
+  getApiKeyById,
+  getApiKeysByMerchant,
   revokeApiKey
 };

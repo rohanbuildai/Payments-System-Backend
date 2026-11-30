@@ -12,9 +12,18 @@ const merchantRegistrationSchema = z
       .max(16),
 
     business_type: z.string().trim().min(2).max(50),
+    password : z.string().min(12).max(128)
   })
   .strict();
 
+const merchantLoginSchema = z
+  .object({
+    email: z.string().trim().toLowerCase().email().max(255),
+    password : z.string().min(1).max(128)
+  })
+  .strict()
+
 module.exports = {
   merchantRegistrationSchema,
+  merchantLoginSchema
 };
