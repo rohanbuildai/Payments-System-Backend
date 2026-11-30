@@ -1,6 +1,7 @@
 
 const { createHttpService } = require("@payment-gateway/service-runtime");
 const { createLogger } = require("@payment-gateway/logger");
+const cookieParser = require("cookie-parser");
 
 const env = require("./config/env");
 const merchantRoutes = require("./features/merchants/merchant.routes");
@@ -23,10 +24,11 @@ function createMerchantApp({
     readinessCheck: async () => Boolean(await readinessCheck())
   });
 
+  service.app.use(cookieParser());
+
   service.app.use("/api/v1/merchants", merchantRoutes);
 
   service.app.use((err, req, res, next) => {
-    // Delegate if response headers have already been sent.
     if (res.headersSent) {
       return next(err);
     }

@@ -1,3 +1,4 @@
+
 const { pool } = require("../../database/connection") ;
 
 const createRefreshToken = async ({
@@ -30,6 +31,31 @@ const createRefreshToken = async ({
     return result.rows[0] || null ;
 }
 
+
+const findRefreshTokenByHash = async ({
+    token_hash
+} , client = pool ) => {
+
+    const query = `
+    SELECT id ,
+        session_id ,
+        token_hash ,
+        created_at ,
+        expires_at ,
+        consumed_at ,
+        revoked_at ,
+        replaced_by_token_id
+    FROM merchant_refresh_tokens
+    WHERE token_hash = $1` ;
+
+    const values = [ token_hash ] ;
+
+    const result = await client.query( query , values ) ;
+
+    return result.rows[0] || null ;
+}
+
+
 const findRefreshTokenForUpdate = async ({
     token_hash
 } , client = pool ) => {
@@ -53,6 +79,7 @@ const findRefreshTokenForUpdate = async ({
 
     return result.rows[0] || null ;
 }
+
 
 const consumeRefreshToken = async ({
     tokenId ,
@@ -83,6 +110,7 @@ const consumeRefreshToken = async ({
     return result.rows[0] || null ;
 }
 
+
 const revokeRefreshToken = async ({
     tokenId
 } , client = pool ) => {
@@ -109,9 +137,39 @@ const revokeRefreshToken = async ({
     return result.rows[0] || null ;
 }
 
+
+const revokeAllRefreshTokensForSession = async ({
+    sessionId
+} , client = pool ) => {
+
+    const query = `
+    UPDATE merchant_refresh_tokens
+    SET revoked_at = NOW()
+    WHERE session_id = $1
+    AND revoked_at IS NULL
+    RETURNING 
+        id ,
+        session_id ,
+        token_hash ,
+        created_at ,
+        expires_at ,
+        consumed_at ,
+        revoked_at ,
+        replaced_by_token_id`
+
+    const values = [ sessionId ] ;
+
+    const result = await client.query( query , values ) ;
+
+    return result.rows ;
+}
+
+
 module.exports = {
     createRefreshToken ,
+    findRefreshTokenByHash ,
     findRefreshTokenForUpdate ,
     consumeRefreshToken ,
-    revokeRefreshToken
+    revokeRefreshToken ,
+    revokeAllRefreshTokensForSession
 }

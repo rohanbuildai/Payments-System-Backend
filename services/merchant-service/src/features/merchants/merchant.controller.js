@@ -1,7 +1,9 @@
 
 const merchantService = require("./merchant.service");
+const authService = require("../auth/auth.service");
 
 const { MerchantError } = require("./errors/merchant.errors");
+const { AuthError } = require("../auth/errors/auth.errors");
 
 const REFRESH_TOKEN_COOKIE = "merchant_refresh_token";
 
@@ -111,7 +113,74 @@ const loginMerchant = async (req, res, next) => {
   }
 };
 
+const refreshMerchant = async (req, res, next) => {
+  try {
+    const refreshToken = req.cookies?.[REFRESH_TOKEN_COOKIE];
+
+    if (!refreshToken) {
+      return res.status(401).json({
+        success: false,
+        error: {
+          code: "REFRESH_TOKEN_MISSING",
+          message: "Refresh token is required",
+        },
+      });
+    }
+
+    const result = await authService.refreshMerchantSession({
+      refreshToken,
+    });
+
+    const {
+      accessToken,
+      refreshToken: newRefreshToken,
+      sessionId,
+      refreshTokenExpiresAt,
+    } = result;
+
+    const maxAge = Math.max(
+      0,
+      new Date(refreshTokenExpiresAt).getTime() - Date.now()
+    );
+
+    res.cookie(
+      REFRESH_TOKEN_COOKIE,
+      newRefreshToken,
+      {
+        ...REFRESH_TOKEN_COOKIE_OPTIONS,
+        maxAge,
+      }
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Token refreshed successfully",
+      data: {
+        authentication: {
+          accessToken,
+          sessionId,
+          refreshTokenExpiresAt,
+        },
+      },
+    });
+
+  } catch (error) {
+    if (error instanceof AuthError || error instanceof MerchantError) {
+        return res.status(error.statusCode).json({
+            success: false,
+            error: {
+                code: error.code,
+                message: error.message,
+            },
+        });
+    }
+
+    return next(error);
+  }
+};
+
 module.exports = {
   registerMerchant,
   loginMerchant,
+  refreshMerchant,
 };

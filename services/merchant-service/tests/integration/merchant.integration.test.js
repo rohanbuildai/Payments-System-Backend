@@ -1,3 +1,4 @@
+
 const { test, assert, request } = require("@payment-gateway/testing");
 const { before, beforeEach, after } = require("node:test");
 const { randomUUID, createHash } = require("node:crypto");
@@ -8,7 +9,6 @@ if (!process.env.MERCHANT_TEST_DATABASE_URL) {
     }, () => {});
 } else {
     const { createLogger } = require("@payment-gateway/logger");
-
     const { createMerchantApp } = require("../../src/app");
 
     const {
@@ -33,6 +33,7 @@ if (!process.env.MERCHANT_TEST_DATABASE_URL) {
 
     const REGISTER_URL = "/api/v1/merchants/register";
     const LOGIN_URL = "/api/v1/merchants/login";
+    const REFRESH_URL = "/api/v1/merchants/refresh";
     const REFRESH_COOKIE = "merchant_refresh_token";
 
     // ==================================================
@@ -100,15 +101,44 @@ if (!process.env.MERCHANT_TEST_DATABASE_URL) {
         );
     }
 
+    async function loginMerchant(payload) {
+        return request(service.app)
+            .post(LOGIN_URL)
+            .send({
+                email: payload.email,
+                password: payload.password
+            });
+    }
+
+    async function createActiveMerchantSession() {
+        const payload = createMerchantPayload();
+        const merchant = await registerMerchant(payload);
+
+        await activateMerchant(merchant.id);
+
+        const response = await loginMerchant(payload);
+
+        assert.equal(response.status, 200);
+
+        const cookie = getCookie(response, REFRESH_COOKIE);
+
+        assert.ok(cookie);
+
+        return {
+            payload,
+            merchant,
+            response,
+            sessionId: response.body.data.authentication.sessionId,
+            refreshToken: getCookieValue(cookie)
+        };
+    }
+
     // ==================================================
     // TEST SETUP
     // ==================================================
 
     before(async () => {
-        // The test creates the app directly instead of starting server.js.
-        // Initialize the dummy hash for unknown-email login attempts.
         await initializeDummyPasswordHash();
-
         await pool.query("SELECT 1");
     });
 
@@ -142,15 +172,8 @@ if (!process.env.MERCHANT_TEST_DATABASE_URL) {
         assert.equal(response.status, 201);
         assert.equal(response.body.success, true);
 
-        assert.equal(
-            response.body.data.merchant.email,
-            payload.email
-        );
-
-        assert.equal(
-            response.body.data.merchant.status,
-            "PENDING"
-        );
+        assert.equal(response.body.data.merchant.email, payload.email);
+        assert.equal(response.body.data.merchant.status, "PENDING");
 
         assert.ok(response.body.data.merchant.id);
 
@@ -178,7 +201,6 @@ if (!process.env.MERCHANT_TEST_DATABASE_URL) {
         );
 
         assert.equal(credentialsResult.rowCount, 1);
-
         assert.equal(
             credentialsResult.rows[0].merchant_id,
             response.body.data.merchant.id
@@ -248,11 +270,7 @@ if (!process.env.MERCHANT_TEST_DATABASE_URL) {
             }));
 
         assert.equal(response.status, 400);
-
-        assert.equal(
-            response.body.error.code,
-            "VALIDATION_ERROR"
-        );
+        assert.equal(response.body.error.code, "VALIDATION_ERROR");
 
         assert.ok(
             response.body.error.details.some(
@@ -275,11 +293,7 @@ if (!process.env.MERCHANT_TEST_DATABASE_URL) {
             }));
 
         assert.equal(response.status, 400);
-
-        assert.equal(
-            response.body.error.code,
-            "VALIDATION_ERROR"
-        );
+        assert.equal(response.body.error.code, "VALIDATION_ERROR");
 
         assert.ok(
             response.body.error.details.some(
@@ -298,11 +312,7 @@ if (!process.env.MERCHANT_TEST_DATABASE_URL) {
             .send(payload);
 
         assert.equal(response.status, 400);
-
-        assert.equal(
-            response.body.error.code,
-            "VALIDATION_ERROR"
-        );
+        assert.equal(response.body.error.code, "VALIDATION_ERROR");
 
         assert.ok(
             response.body.error.details.some(
@@ -319,11 +329,7 @@ if (!process.env.MERCHANT_TEST_DATABASE_URL) {
             }));
 
         assert.equal(response.status, 400);
-
-        assert.equal(
-            response.body.error.code,
-            "VALIDATION_ERROR"
-        );
+        assert.equal(response.body.error.code, "VALIDATION_ERROR");
     });
 
     test("concurrent registrations create at most one merchant and credential", async () => {
@@ -373,30 +379,16 @@ if (!process.env.MERCHANT_TEST_DATABASE_URL) {
 
     test("ACTIVE merchant can login and receives FULL access", async () => {
         const payload = createMerchantPayload();
-
         const merchant = await registerMerchant(payload);
 
         await activateMerchant(merchant.id);
 
-        const response = await request(service.app)
-            .post(LOGIN_URL)
-            .send({
-                email: payload.email,
-                password: payload.password
-            });
+        const response = await loginMerchant(payload);
 
         assert.equal(response.status, 200);
         assert.equal(response.body.success, true);
-
-        assert.equal(
-            response.body.data.accessLevel,
-            "FULL"
-        );
-
-        assert.equal(
-            response.body.data.merchant.id,
-            merchant.id
-        );
+        assert.equal(response.body.data.accessLevel, "FULL");
+        assert.equal(response.body.data.merchant.id, merchant.id);
 
         const authentication = response.body.data.authentication;
 
@@ -404,30 +396,25 @@ if (!process.env.MERCHANT_TEST_DATABASE_URL) {
         assert.ok(authentication.sessionId);
         assert.ok(authentication.refreshTokenExpiresAt);
 
-        // Refresh token must never be exposed in JSON.
         assert.equal(authentication.refreshToken, undefined);
         assert.equal(response.body.data.refreshToken, undefined);
 
         const claims = verifyAccessToken(authentication.accessToken);
 
-        // verifyAccessToken returns normalized claims.
         assert.equal(claims.merchantId, merchant.id);
         assert.equal(claims.sessionId, authentication.sessionId);
 
         assert.ok(claims.tokenId);
         assert.ok(claims.expiresAt > claims.issuedAt);
 
-        const tokenLifetime = claims.expiresAt - claims.issuedAt;
-
-        assert.equal(tokenLifetime, 900);
+        assert.equal(
+            claims.expiresAt - claims.issuedAt,
+            900
+        );
 
         const cookie = getCookie(response, REFRESH_COOKIE);
 
-        assert.ok(
-            cookie,
-            "Refresh token cookie should be present"
-        );
-
+        assert.ok(cookie);
         assert.match(cookie, /HttpOnly/i);
         assert.match(cookie, /SameSite=Strict/i);
         assert.match(cookie, /Path=\/api\/v1/i);
@@ -436,35 +423,20 @@ if (!process.env.MERCHANT_TEST_DATABASE_URL) {
 
     test("PENDING merchant can login with ONBOARDING_ONLY access", async () => {
         const payload = createMerchantPayload();
-
         const merchant = await registerMerchant(payload);
 
-        const response = await request(service.app)
-            .post(LOGIN_URL)
-            .send({
-                email: payload.email,
-                password: payload.password
-            });
+        const response = await loginMerchant(payload);
 
         assert.equal(response.status, 200);
         assert.equal(response.body.success, true);
-
-        assert.equal(
-            response.body.data.accessLevel,
-            "ONBOARDING_ONLY"
-        );
-
-        assert.equal(
-            response.body.data.merchant.id,
-            merchant.id
-        );
+        assert.equal(response.body.data.accessLevel, "ONBOARDING_ONLY");
+        assert.equal(response.body.data.merchant.id, merchant.id);
 
         const authentication = response.body.data.authentication;
 
         assert.ok(authentication.accessToken);
         assert.ok(authentication.sessionId);
         assert.ok(authentication.refreshTokenExpiresAt);
-
         assert.equal(authentication.refreshToken, undefined);
 
         const claims = verifyAccessToken(authentication.accessToken);
@@ -477,22 +449,15 @@ if (!process.env.MERCHANT_TEST_DATABASE_URL) {
 
     test("login persists a session and hashed refresh token", async () => {
         const payload = createMerchantPayload();
-
         const merchant = await registerMerchant(payload);
 
         await activateMerchant(merchant.id);
 
-        const response = await request(service.app)
-            .post(LOGIN_URL)
-            .send({
-                email: payload.email,
-                password: payload.password
-            });
+        const response = await loginMerchant(payload);
 
         assert.equal(response.status, 200);
 
         const authentication = response.body.data.authentication;
-
         const cookie = getCookie(response, REFRESH_COOKIE);
 
         assert.ok(cookie);
@@ -508,25 +473,17 @@ if (!process.env.MERCHANT_TEST_DATABASE_URL) {
         );
 
         assert.equal(sessionResult.rowCount, 1);
-
-        assert.equal(
-            sessionResult.rows[0].merchant_id,
-            merchant.id
-        );
-
-        assert.equal(
-            sessionResult.rows[0].revoked_at,
-            null
-        );
+        assert.equal(sessionResult.rows[0].merchant_id, merchant.id);
+        assert.equal(sessionResult.rows[0].revoked_at, null);
 
         assert.ok(
-            new Date(
-                sessionResult.rows[0].absolute_expires_at
-            ).getTime() > Date.now()
+            new Date(sessionResult.rows[0].absolute_expires_at).getTime()
+            > Date.now()
         );
 
         const refreshResult = await pool.query(
-            `SELECT id, session_id, token_hash, expires_at, consumed_at, revoked_at
+            `SELECT id, session_id, token_hash, expires_at,
+                    consumed_at, revoked_at
              FROM public.merchant_refresh_tokens
              WHERE session_id = $1`,
             [authentication.sessionId]
@@ -536,21 +493,9 @@ if (!process.env.MERCHANT_TEST_DATABASE_URL) {
 
         const storedToken = refreshResult.rows[0];
 
-        assert.equal(
-            storedToken.session_id,
-            authentication.sessionId
-        );
-
-        assert.equal(
-            storedToken.token_hash,
-            refreshTokenHash
-        );
-
-        assert.notEqual(
-            storedToken.token_hash,
-            refreshToken
-        );
-
+        assert.equal(storedToken.session_id, authentication.sessionId);
+        assert.equal(storedToken.token_hash, refreshTokenHash);
+        assert.notEqual(storedToken.token_hash, refreshToken);
         assert.equal(storedToken.consumed_at, null);
         assert.equal(storedToken.revoked_at, null);
 
@@ -561,7 +506,6 @@ if (!process.env.MERCHANT_TEST_DATABASE_URL) {
 
     test("rejects login with an incorrect password", async () => {
         const payload = createMerchantPayload();
-
         const merchant = await registerMerchant(payload);
 
         await activateMerchant(merchant.id);
@@ -575,16 +519,8 @@ if (!process.env.MERCHANT_TEST_DATABASE_URL) {
 
         assert.equal(response.status, 401);
         assert.equal(response.body.success, false);
-
-        assert.equal(
-            response.body.error.code,
-            "INVALID_CREDENTIALS"
-        );
-
-        assert.equal(
-            getCookie(response, REFRESH_COOKIE),
-            undefined
-        );
+        assert.equal(response.body.error.code, "INVALID_CREDENTIALS");
+        assert.equal(getCookie(response, REFRESH_COOKIE), undefined);
 
         const sessionResult = await pool.query(
             `SELECT COUNT(*)::int AS count
@@ -605,39 +541,21 @@ if (!process.env.MERCHANT_TEST_DATABASE_URL) {
             });
 
         assert.equal(response.status, 401);
-
-        assert.equal(
-            response.body.error.code,
-            "INVALID_CREDENTIALS"
-        );
-
-        assert.equal(
-            getCookie(response, REFRESH_COOKIE),
-            undefined
-        );
+        assert.equal(response.body.error.code, "INVALID_CREDENTIALS");
+        assert.equal(getCookie(response, REFRESH_COOKIE), undefined);
     });
 
     test("rejects login for a SUSPENDED merchant", async () => {
         const payload = createMerchantPayload();
-
         const merchant = await registerMerchant(payload);
 
         await activateMerchant(merchant.id);
         await suspendMerchant(merchant.id);
 
-        const response = await request(service.app)
-            .post(LOGIN_URL)
-            .send({
-                email: payload.email,
-                password: payload.password
-            });
+        const response = await loginMerchant(payload);
 
         assert.equal(response.status, 403);
-
-        assert.equal(
-            getCookie(response, REFRESH_COOKIE),
-            undefined
-        );
+        assert.equal(getCookie(response, REFRESH_COOKIE), undefined);
 
         const sessionResult = await pool.query(
             `SELECT COUNT(*)::int AS count
@@ -658,11 +576,7 @@ if (!process.env.MERCHANT_TEST_DATABASE_URL) {
             });
 
         assert.equal(response.status, 400);
-
-        assert.equal(
-            response.body.error.code,
-            "VALIDATION_ERROR"
-        );
+        assert.equal(response.body.error.code, "VALIDATION_ERROR");
     });
 
     test("rejects login when password is missing", async () => {
@@ -673,11 +587,161 @@ if (!process.env.MERCHANT_TEST_DATABASE_URL) {
             });
 
         assert.equal(response.status, 400);
+        assert.equal(response.body.error.code, "VALIDATION_ERROR");
+    });
+
+    // ==================================================
+    // REFRESH TOKEN TESTS
+    // ==================================================
+
+    test("successfully rotates refresh token and persists replacement", async () => {
+        const {
+            merchant,
+            sessionId,
+            refreshToken
+        } = await createActiveMerchantSession();
+
+        const oldRefreshTokenHash = hashToken(refreshToken);
+
+        const response = await request(service.app)
+            .post(REFRESH_URL)
+            .set("Cookie", `${REFRESH_COOKIE}=${refreshToken}`);
+
+        assert.equal(response.status, 200);
+        assert.equal(response.body.success, true);
+
+        const authentication = response.body.data.authentication;
+
+        assert.equal(authentication.sessionId, sessionId);
+        assert.ok(authentication.accessToken);
+        assert.ok(authentication.refreshTokenExpiresAt);
+        assert.equal(authentication.refreshToken, undefined);
+
+        const newCookie = getCookie(response, REFRESH_COOKIE);
+
+        assert.ok(newCookie);
+        assert.match(newCookie, /HttpOnly/i);
+        assert.match(newCookie, /SameSite=Strict/i);
+        assert.match(newCookie, /Path=\/api\/v1/i);
+
+        const newRefreshToken = getCookieValue(newCookie);
+        const newRefreshTokenHash = hashToken(newRefreshToken);
+
+        assert.notEqual(newRefreshToken, refreshToken);
+        assert.notEqual(newRefreshTokenHash, oldRefreshTokenHash);
+
+        const tokenResult = await pool.query(
+            `SELECT id, token_hash, consumed_at, revoked_at,
+                    replaced_by_token_id
+             FROM public.merchant_refresh_tokens
+             WHERE session_id = $1`,
+            [sessionId]
+        );
+
+        assert.equal(tokenResult.rowCount, 2);
+
+        const oldToken = tokenResult.rows.find(
+            token => token.token_hash === oldRefreshTokenHash
+        );
+
+        const newToken = tokenResult.rows.find(
+            token => token.token_hash === newRefreshTokenHash
+        );
+
+        assert.ok(oldToken);
+        assert.ok(newToken);
+
+        assert.ok(oldToken.consumed_at);
+        assert.equal(oldToken.revoked_at, null);
+        assert.equal(oldToken.replaced_by_token_id, newToken.id);
+
+        assert.equal(newToken.consumed_at, null);
+        assert.equal(newToken.revoked_at, null);
+
+        const claims = verifyAccessToken(authentication.accessToken);
+
+        assert.equal(claims.merchantId, merchant.id);
+        assert.equal(claims.sessionId, sessionId);
+    });
+
+    test("rejects refresh request when refresh cookie is missing", async () => {
+        const response = await request(service.app)
+            .post(REFRESH_URL);
+
+        assert.equal(response.status, 401);
+        assert.equal(response.body.success, false);
 
         assert.equal(
             response.body.error.code,
-            "VALIDATION_ERROR"
+            "REFRESH_TOKEN_MISSING"
         );
+    });
+
+    test("rejects an unknown refresh token", async () => {
+        const response = await request(service.app)
+            .post(REFRESH_URL)
+            .set(
+                "Cookie",
+                `${REFRESH_COOKIE}=${randomUUID()}`
+            );
+
+        assert.equal(response.status, 401);
+        assert.equal(response.body.success, false);
+
+        assert.equal(
+            response.body.error.code,
+            "INVALID_REFRESH_TOKEN"
+        );
+    });
+
+    test("detects refresh token reuse and revokes the session", async () => {
+        const {
+            sessionId,
+            refreshToken
+        } = await createActiveMerchantSession();
+
+        // First use: token rotation should succeed.
+        const firstResponse = await request(service.app)
+            .post(REFRESH_URL)
+            .set("Cookie", `${REFRESH_COOKIE}=${refreshToken}`);
+
+        assert.equal(firstResponse.status, 200);
+
+        // Second use: the original token has already been consumed.
+        const reuseResponse = await request(service.app)
+            .post(REFRESH_URL)
+            .set("Cookie", `${REFRESH_COOKIE}=${refreshToken}`);
+
+        assert.equal(reuseResponse.status, 401);
+        assert.equal(reuseResponse.body.success, false);
+
+        assert.equal(
+            reuseResponse.body.error.code,
+            "REFRESH_TOKEN_REUSE_DETECTED"
+        );
+
+        const sessionResult = await pool.query(
+            `SELECT revoked_at
+             FROM public.merchant_sessions
+             WHERE id = $1`,
+            [sessionId]
+        );
+
+        assert.equal(sessionResult.rowCount, 1);
+        assert.ok(sessionResult.rows[0].revoked_at);
+
+        const refreshTokensResult = await pool.query(
+            `SELECT revoked_at
+             FROM public.merchant_refresh_tokens
+             WHERE session_id = $1`,
+            [sessionId]
+        );
+
+        assert.ok(refreshTokensResult.rowCount >= 2);
+
+        for (const token of refreshTokensResult.rows) {
+            assert.ok(token.revoked_at);
+        }
     });
 
     // ==================================================

@@ -12,7 +12,8 @@ const {
 
 const {
   registerMerchant,
-  loginMerchant
+  loginMerchant,
+  refreshMerchant
 } = require("./merchant.controller");
 
 const apiKeyRoutes = require("../api-keys/api-key.routes");
@@ -27,6 +28,11 @@ router.post(
   "/register",
   validateRequest(merchantRegistrationSchema),
   registerMerchant
+);
+
+router.post(
+  "/refresh",
+  refreshMerchant
 );
 
 router.use("/:merchantId/api-keys", apiKeyRoutes);
