@@ -1,4 +1,3 @@
-
 const { test, assert } = require("@payment-gateway/testing");
 const argon2 = require("argon2");
 
@@ -12,14 +11,27 @@ const authService = require(
     "../../../src/features/auth/auth.service"
 );
 
+const sessionRepository = require(
+    "../../../src/features/sessions/session.repository"
+);
+
+const refreshTokenRepository = require(
+    "../../../src/features/sessions/refresh-token.repository"
+);
+
 const {
     registerMerchant,
-    loginMerchant
+    loginMerchant,
+    logoutMerchantSession
 } = require("../../../src/features/merchants/merchant.service");
 
 const {
     MerchantError
 } = require("../../../src/features/merchants/errors/merchant.errors");
+
+const {
+    AuthError
+} = require("../../../src/features/auth/errors/auth.errors");
 
 const {
     verifyAccessToken
@@ -170,6 +182,35 @@ function createFakeClient({ failRollback = false } = {}) {
     };
 
     return { client, queries, releaseCalls };
+}
+
+async function withLogoutRepositoryStubs(stubs, callback) {
+    const repositories = {
+        sessionRepository,
+        refreshTokenRepository
+    };
+
+    const originals = {};
+
+    for (const [repositoryName, methods] of Object.entries(stubs)) {
+        const repository = repositories[repositoryName];
+
+        for (const [methodName, implementation] of Object.entries(methods)) {
+            originals[`${repositoryName}.${methodName}`] =
+                repository[methodName];
+
+            repository[methodName] = implementation;
+        }
+    }
+
+    try {
+        return await callback();
+    } finally {
+        for (const [key, original] of Object.entries(originals)) {
+            const [repositoryName, methodName] = key.split(".");
+            repositories[repositoryName][methodName] = original;
+        }
+    }
 }
 
 // ============================================================
@@ -597,4 +638,313 @@ test("propagates session creation errors during login", async () => {
             );
         });
     });
+});
+
+// ============================================================
+// LOGOUT TESTS
+// ============================================================
+
+const logoutData = {
+    merchantId: "merchant-uuid",
+    sessionId: "22222222-2222-4222-8222-222222222222"
+};
+
+function createActiveLogoutSession() {
+    return {
+        id: logoutData.sessionId,
+        merchant_id: logoutData.merchantId,
+        revoked_at: null,
+        absolute_expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000)
+    };
+}
+
+test("successfully revokes session and all refresh tokens in one transaction", async () => {
+    const { client, queries, releaseCalls } = createFakeClient();
+
+    let receivedSessionId;
+    let receivedRefreshSessionId;
+    let sessionTransactionClient;
+    let refreshTransactionClient;
+
+    await withPoolClient(client, async () => {
+        await withLogoutRepositoryStubs({
+            sessionRepository: {
+                findSessionForUpdate: async (data, transactionClient) => {
+                    receivedSessionId = data.sessionId;
+                    sessionTransactionClient = transactionClient;
+
+                    return createActiveLogoutSession();
+                },
+
+                revokeSession: async (data, transactionClient) => {
+                    assert.equal(data.sessionId, logoutData.sessionId);
+                    assert.equal(transactionClient, client);
+
+                    return {
+                        id: data.sessionId,
+                        revoked_at: new Date()
+                    };
+                }
+            },
+
+            refreshTokenRepository: {
+                revokeAllRefreshTokensForSession: async (
+                    data,
+                    transactionClient
+                ) => {
+                    receivedRefreshSessionId = data.sessionId;
+                    refreshTransactionClient = transactionClient;
+
+                    return [{ id: "refresh-token-id" }];
+                }
+            }
+        }, async () => {
+            const result = await logoutMerchantSession(logoutData);
+
+            assert.deepEqual(result, {
+                sessionId: logoutData.sessionId
+            });
+        });
+    });
+
+    assert.equal(receivedSessionId, logoutData.sessionId);
+    assert.equal(receivedRefreshSessionId, logoutData.sessionId);
+
+    assert.equal(sessionTransactionClient, client);
+    assert.equal(refreshTransactionClient, client);
+
+    assert.deepEqual(queries, ["BEGIN", "COMMIT"]);
+    assert.deepEqual(releaseCalls, [false]);
+});
+
+test("rejects logout when session does not exist", async () => {
+    const { client, queries, releaseCalls } = createFakeClient();
+
+    let revokeSessionCalled = false;
+    let revokeTokensCalled = false;
+
+    await withPoolClient(client, async () => {
+        await withLogoutRepositoryStubs({
+            sessionRepository: {
+                findSessionForUpdate: async () => null,
+
+                revokeSession: async () => {
+                    revokeSessionCalled = true;
+                }
+            },
+
+            refreshTokenRepository: {
+                revokeAllRefreshTokensForSession: async () => {
+                    revokeTokensCalled = true;
+                    return [];
+                }
+            }
+        }, async () => {
+            await assert.rejects(
+                logoutMerchantSession(logoutData),
+                error => {
+                    assert.ok(error instanceof AuthError);
+                    assert.equal(error.code, "INVALID_SESSION");
+                    return true;
+                }
+            );
+        });
+    });
+
+    assert.equal(revokeSessionCalled, false);
+    assert.equal(revokeTokensCalled, false);
+
+    assert.deepEqual(queries, ["BEGIN", "ROLLBACK"]);
+    assert.deepEqual(releaseCalls, [false]);
+});
+
+test("rejects logout when session belongs to another merchant", async () => {
+    const { client, queries, releaseCalls } = createFakeClient();
+
+    let revokeSessionCalled = false;
+    let revokeTokensCalled = false;
+
+    await withPoolClient(client, async () => {
+        await withLogoutRepositoryStubs({
+            sessionRepository: {
+                findSessionForUpdate: async () => ({
+                    ...createActiveLogoutSession(),
+                    merchant_id: "another-merchant"
+                }),
+
+                revokeSession: async () => {
+                    revokeSessionCalled = true;
+                }
+            },
+
+            refreshTokenRepository: {
+                revokeAllRefreshTokensForSession: async () => {
+                    revokeTokensCalled = true;
+                    return [];
+                }
+            }
+        }, async () => {
+            await assert.rejects(
+                logoutMerchantSession(logoutData),
+                error => {
+                    assert.ok(error instanceof AuthError);
+                    assert.equal(error.code, "INVALID_SESSION");
+                    return true;
+                }
+            );
+        });
+    });
+
+    assert.equal(revokeSessionCalled, false);
+    assert.equal(revokeTokensCalled, false);
+
+    assert.deepEqual(queries, ["BEGIN", "ROLLBACK"]);
+    assert.deepEqual(releaseCalls, [false]);
+});
+
+test("rejects logout when session is already revoked", async () => {
+    const { client, queries, releaseCalls } = createFakeClient();
+
+    let revokeTokensCalled = false;
+
+    await withPoolClient(client, async () => {
+        await withLogoutRepositoryStubs({
+            sessionRepository: {
+                findSessionForUpdate: async () => ({
+                    ...createActiveLogoutSession(),
+                    revoked_at: new Date()
+                }),
+
+                revokeSession: async () => null
+            },
+
+            refreshTokenRepository: {
+                revokeAllRefreshTokensForSession: async () => {
+                    revokeTokensCalled = true;
+                    return [];
+                }
+            }
+        }, async () => {
+            await assert.rejects(
+                logoutMerchantSession(logoutData),
+                error => {
+                    assert.ok(error instanceof AuthError);
+                    assert.equal(error.code, "SESSION_REVOKED");
+                    return true;
+                }
+            );
+        });
+    });
+
+    assert.equal(revokeTokensCalled, false);
+
+    assert.deepEqual(queries, ["BEGIN", "ROLLBACK"]);
+    assert.deepEqual(releaseCalls, [false]);
+});
+
+test("rejects logout when session has expired", async () => {
+    const { client, queries, releaseCalls } = createFakeClient();
+
+    let revokeSessionCalled = false;
+
+    await withPoolClient(client, async () => {
+        await withLogoutRepositoryStubs({
+            sessionRepository: {
+                findSessionForUpdate: async () => ({
+                    ...createActiveLogoutSession(),
+                    absolute_expires_at: new Date(Date.now() - 1000)
+                }),
+
+                revokeSession: async () => {
+                    revokeSessionCalled = true;
+                }
+            },
+
+            refreshTokenRepository: {
+                revokeAllRefreshTokensForSession: async () => []
+            }
+        }, async () => {
+            await assert.rejects(
+                logoutMerchantSession(logoutData),
+                error => {
+                    assert.ok(error instanceof AuthError);
+                    assert.equal(error.code, "SESSION_EXPIRED");
+                    return true;
+                }
+            );
+        });
+    });
+
+    assert.equal(revokeSessionCalled, false);
+
+    assert.deepEqual(queries, ["BEGIN", "ROLLBACK"]);
+    assert.deepEqual(releaseCalls, [false]);
+});
+
+test("rolls back logout when refresh token revocation fails", async () => {
+    const { client, queries, releaseCalls } = createFakeClient();
+
+    const databaseError = new Error("Refresh token revocation failed");
+
+    await withPoolClient(client, async () => {
+        await withLogoutRepositoryStubs({
+            sessionRepository: {
+                findSessionForUpdate: async () => createActiveLogoutSession(),
+
+                revokeSession: async () => ({
+                    id: logoutData.sessionId,
+                    revoked_at: new Date()
+                })
+            },
+
+            refreshTokenRepository: {
+                revokeAllRefreshTokensForSession: async () => {
+                    throw databaseError;
+                }
+            }
+        }, async () => {
+            await assert.rejects(
+                logoutMerchantSession(logoutData),
+                error => error === databaseError
+            );
+        });
+    });
+
+    assert.deepEqual(queries, ["BEGIN", "ROLLBACK"]);
+    assert.deepEqual(releaseCalls, [false]);
+});
+
+test("destroys database client when rollback fails during logout", async () => {
+    const { client, queries, releaseCalls } = createFakeClient({
+        failRollback: true
+    });
+
+    const databaseError = new Error("Refresh token revocation failed");
+
+    await withPoolClient(client, async () => {
+        await withLogoutRepositoryStubs({
+            sessionRepository: {
+                findSessionForUpdate: async () => createActiveLogoutSession(),
+
+                revokeSession: async () => ({
+                    id: logoutData.sessionId,
+                    revoked_at: new Date()
+                })
+            },
+
+            refreshTokenRepository: {
+                revokeAllRefreshTokensForSession: async () => {
+                    throw databaseError;
+                }
+            }
+        }, async () => {
+            await assert.rejects(
+                logoutMerchantSession(logoutData),
+                error => error === databaseError
+            );
+        });
+    });
+
+    assert.deepEqual(queries, ["BEGIN", "ROLLBACK"]);
+    assert.deepEqual(releaseCalls, [true]);
 });

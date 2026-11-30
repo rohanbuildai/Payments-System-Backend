@@ -1,22 +1,27 @@
-
 const { test, assert } = require("@payment-gateway/testing");
 
 const merchantService = require("../../../src/features/merchants/merchant.service");
 
 const {
   registerMerchant,
-  loginMerchant
+  loginMerchant,
+  logoutMerchant
 } = require("../../../src/features/merchants/merchant.controller");
 
 const {
   MerchantError
 } = require("../../../src/features/merchants/errors/merchant.errors");
 
+const {
+  AuthError
+} = require("../../../src/features/auth/errors/auth.errors");
+
 function createResponse() {
   return {
     statusCode: null,
     body: null,
     cookies: {},
+    clearedCookies: {},
 
     status(statusCode) {
       this.statusCode = statusCode;
@@ -30,6 +35,11 @@ function createResponse() {
 
     cookie(name, value, options) {
       this.cookies[name] = { value, options };
+      return this;
+    },
+
+    clearCookie(name, options) {
+      this.clearedCookies[name] = { options };
       return this;
     }
   };
@@ -150,7 +160,9 @@ const mockLoginResult = {
     accessToken: "mock-access-token",
     sessionId: "22222222-2222-4222-8222-222222222222",
     refreshToken: "mock-refresh-token",
-    refreshTokenExpiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
+    refreshTokenExpiresAt: new Date(
+      Date.now() + 7 * 24 * 60 * 60 * 1000
+    )
   }
 };
 
@@ -215,7 +227,6 @@ test("returns 200 and sets refresh token as HttpOnly cookie on successful login"
     mockLoginResult.authentication.refreshTokenExpiresAt
   );
 
-  // Refresh token must never be exposed in JSON.
   assert.equal(
     res.body.data.authentication.refreshToken,
     undefined
@@ -226,7 +237,6 @@ test("returns 200 and sets refresh token as HttpOnly cookie on successful login"
     false
   );
 
-  // Verify refresh token cookie.
   const refreshCookie = res.cookies.merchant_refresh_token;
 
   assert.ok(refreshCookie);
@@ -357,4 +367,139 @@ test("handles missing user-agent during login", async () => {
 
   assert.equal(receivedContext.userAgent, null);
   assert.equal(res.statusCode, 200);
+});
+
+// ============================================================
+// LOGOUT CONTROLLER TESTS
+// ============================================================
+
+const mockAuth = {
+  merchantId: "merchant-uuid",
+  sessionId: "22222222-2222-4222-8222-222222222222"
+};
+
+test("returns 200 and clears refresh cookie after successful logout", async () => {
+  const req = {
+    auth: mockAuth
+  };
+
+  const res = createResponse();
+
+  let receivedData;
+
+  await withServiceStub(
+    "logoutMerchantSession",
+    async data => {
+      receivedData = data;
+      return { sessionId: mockAuth.sessionId };
+    },
+    async () => {
+      await logoutMerchant(req, res, () => {});
+    }
+  );
+
+  assert.deepEqual(receivedData, {
+    merchantId: mockAuth.merchantId,
+    sessionId: mockAuth.sessionId
+  });
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.success, true);
+  assert.equal(res.body.message, "Logout successful");
+
+  const clearedCookie = res.clearedCookies.merchant_refresh_token;
+
+  assert.ok(clearedCookie);
+  assert.equal(clearedCookie.options.httpOnly, true);
+  assert.equal(clearedCookie.options.sameSite, "strict");
+  assert.equal(clearedCookie.options.path, "/api/v1");
+});
+
+test("returns AuthError when logout session is already revoked", async () => {
+  const authError = new AuthError(
+    "Session has been revoked",
+    "SESSION_REVOKED",
+    401
+  );
+
+  const req = {
+    auth: mockAuth
+  };
+
+  const res = createResponse();
+
+  await withServiceStub(
+    "logoutMerchantSession",
+    async () => {
+      throw authError;
+    },
+    async () => {
+      await logoutMerchant(req, res, () => {});
+    }
+  );
+
+  assert.equal(res.statusCode, 401);
+  assert.equal(res.body.success, false);
+  assert.equal(res.body.error.code, "SESSION_REVOKED");
+  assert.deepEqual(res.clearedCookies, {});
+});
+
+test("returns AuthError when logout session is invalid", async () => {
+  const authError = new AuthError(
+    "Invalid session",
+    "INVALID_SESSION",
+    401
+  );
+
+  const req = {
+    auth: mockAuth
+  };
+
+  const res = createResponse();
+
+  await withServiceStub(
+    "logoutMerchantSession",
+    async () => {
+      throw authError;
+    },
+    async () => {
+      await logoutMerchant(req, res, () => {});
+    }
+  );
+
+  assert.equal(res.statusCode, 401);
+  assert.equal(res.body.success, false);
+  assert.equal(res.body.error.code, "INVALID_SESSION");
+});
+
+test("forwards unexpected logout errors to Express", async () => {
+  const unexpectedError = new Error("Database unavailable");
+
+  const req = {
+    auth: mockAuth
+  };
+
+  const res = createResponse();
+
+  let forwardedError;
+
+  await withServiceStub(
+    "logoutMerchantSession",
+    async () => {
+      throw unexpectedError;
+    },
+    async () => {
+      await logoutMerchant(
+        req,
+        res,
+        error => {
+          forwardedError = error;
+        }
+      );
+    }
+  );
+
+  assert.equal(forwardedError, unexpectedError);
+  assert.equal(res.statusCode, null);
+  assert.deepEqual(res.clearedCookies, {});
 });

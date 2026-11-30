@@ -179,8 +179,43 @@ const refreshMerchant = async (req, res, next) => {
   }
 };
 
+const logoutMerchant = async (req, res, next) => {
+    try {
+        const { merchantId, sessionId } = req.auth;
+
+        await merchantService.logoutMerchantSession({
+            merchantId,
+            sessionId
+        });
+
+        res.clearCookie(
+            REFRESH_TOKEN_COOKIE,
+            REFRESH_TOKEN_COOKIE_OPTIONS
+        );
+
+        return res.status(200).json({
+            success: true,
+            message: "Logout successful"
+        });
+
+    } catch (error) {
+        if (error instanceof AuthError || error instanceof MerchantError) {
+            return res.status(error.statusCode).json({
+                success: false,
+                error: {
+                    code: error.code,
+                    message: error.message
+                }
+            });
+        }
+
+        return next(error);
+    }
+};
+
 module.exports = {
   registerMerchant,
   loginMerchant,
   refreshMerchant,
+  logoutMerchant
 };

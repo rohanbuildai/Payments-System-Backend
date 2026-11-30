@@ -6,6 +6,11 @@ const { MerchantError } = require("./errors/merchant.errors");
 
 const { createAccessToken } = require("../../security/tokens/access-token.service") ;
 
+const sessionRepository = require("../sessions/session.repository");
+const refreshTokenRepository = require("../sessions/refresh-token.repository");
+
+const { AuthError } = require("../auth/errors/auth.errors");
+
 const {
     hashPassword,
     verifyPassword
@@ -195,8 +200,97 @@ const loginMerchant = async (
     };
 };
 
+const logoutMerchantSession = async ({ merchantId, sessionId }) => {
+    let client = null;
+    let transactionStarted = false;
+    let destroyClient = false;
+
+    try {
+        client = await pool.connect();
+
+        await client.query("BEGIN");
+        transactionStarted = true;
+
+        const session = await sessionRepository.findSessionForUpdate(
+            { sessionId },
+            client
+        );
+
+        if (!session || session.merchant_id !== merchantId) {
+            throw new AuthError(
+                "Invalid session",
+                "INVALID_SESSION"
+            );
+        }
+
+        if (session.revoked_at) {
+            throw new AuthError(
+                "Session has already been revoked",
+                "SESSION_REVOKED"
+            );
+        }
+
+        if (new Date(session.absolute_expires_at) <= new Date()) {
+            throw new AuthError(
+                "Session has expired",
+                "SESSION_EXPIRED"
+            );
+        }
+
+        const revokedSession = await sessionRepository.revokeSession(
+            { sessionId },
+            client
+        );
+
+        if (!revokedSession) {
+            throw new AuthError(
+                "Session has already been revoked",
+                "SESSION_REVOKED"
+            );
+        }
+
+        await refreshTokenRepository.revokeAllRefreshTokensForSession(
+            { sessionId },
+            client
+        );
+
+        await client.query("COMMIT");
+        transactionStarted = false;
+
+        return {
+            sessionId
+        };
+
+    } catch (error) {
+        if (client && transactionStarted) {
+            try {
+                await client.query("ROLLBACK");
+                transactionStarted = false;
+
+            } catch (rollbackError) {
+                destroyClient = true;
+
+                logger.error(
+                    {
+                        err: rollbackError,
+                        originalError: error
+                    },
+                    "Failed to rollback merchant logout transaction"
+                );
+            }
+        }
+
+        throw error;
+
+    } finally {
+        if (client) {
+            client.release(destroyClient);
+        }
+    }
+};
 
 module.exports = {
     registerMerchant,
-    loginMerchant
+    loginMerchant ,
+    logoutMerchantSession
 };

@@ -1,4 +1,3 @@
-
 const { test, assert, request } = require("@payment-gateway/testing");
 const { before, beforeEach, after } = require("node:test");
 const { randomUUID, createHash } = require("node:crypto");
@@ -34,6 +33,7 @@ if (!process.env.MERCHANT_TEST_DATABASE_URL) {
     const REGISTER_URL = "/api/v1/merchants/register";
     const LOGIN_URL = "/api/v1/merchants/login";
     const REFRESH_URL = "/api/v1/merchants/refresh";
+    const LOGOUT_URL = "/api/v1/merchants/logout";
     const REFRESH_COOKIE = "merchant_refresh_token";
 
     // ==================================================
@@ -201,6 +201,7 @@ if (!process.env.MERCHANT_TEST_DATABASE_URL) {
         );
 
         assert.equal(credentialsResult.rowCount, 1);
+
         assert.equal(
             credentialsResult.rows[0].merchant_id,
             response.body.data.merchant.id
@@ -742,6 +743,150 @@ if (!process.env.MERCHANT_TEST_DATABASE_URL) {
         for (const token of refreshTokensResult.rows) {
             assert.ok(token.revoked_at);
         }
+    });
+
+    // ==================================================
+    // LOGOUT TESTS
+    // ==================================================
+
+    test("successfully logs out merchant and revokes session and refresh tokens", async () => {
+        const {
+            merchant,
+            sessionId,
+            refreshToken,
+            response: loginResponse
+        } = await createActiveMerchantSession();
+
+        const accessToken =
+            loginResponse.body.data.authentication.accessToken;
+
+        assert.ok(accessToken);
+
+        const logoutResponse = await request(service.app)
+            .post(LOGOUT_URL)
+            .set("Authorization", `Bearer ${accessToken}`);
+
+        assert.equal(logoutResponse.status, 200);
+        assert.equal(logoutResponse.body.success, true);
+        assert.equal(
+            logoutResponse.body.message,
+            "Logout successful"
+        );
+
+        // Verify refresh cookie was cleared.
+        const clearedCookie = getCookie(
+            logoutResponse,
+            REFRESH_COOKIE
+        );
+
+        assert.ok(clearedCookie);
+        assert.match(clearedCookie, /HttpOnly/i);
+        assert.match(clearedCookie, /Path=\/api\/v1/i);
+        assert.match(clearedCookie, /SameSite=Strict/i);
+
+        // Verify session has been revoked.
+        const sessionResult = await pool.query(
+            `SELECT id, merchant_id, revoked_at
+             FROM public.merchant_sessions
+             WHERE id = $1`,
+            [sessionId]
+        );
+
+        assert.equal(sessionResult.rowCount, 1);
+        assert.equal(sessionResult.rows[0].merchant_id, merchant.id);
+        assert.ok(sessionResult.rows[0].revoked_at);
+
+        // Verify all refresh tokens belonging to this session
+        // have been revoked.
+        const refreshTokensResult = await pool.query(
+            `SELECT id, token_hash, revoked_at
+             FROM public.merchant_refresh_tokens
+             WHERE session_id = $1`,
+            [sessionId]
+        );
+
+        assert.ok(refreshTokensResult.rowCount >= 1);
+
+        for (const token of refreshTokensResult.rows) {
+            assert.ok(token.revoked_at);
+        }
+
+        // The original refresh token must no longer work.
+        const refreshResponse = await request(service.app)
+            .post(REFRESH_URL)
+            .set(
+                "Cookie",
+                `${REFRESH_COOKIE}=${refreshToken}`
+            );
+
+        assert.equal(refreshResponse.status, 401);
+        assert.equal(refreshResponse.body.success, false);
+        assert.equal(
+            refreshResponse.body.error.code,
+            "SESSION_REVOKED"
+        );
+    });
+
+    test("rejects logout when access token is missing", async () => {
+        const response = await request(service.app)
+            .post(LOGOUT_URL);
+
+        assert.equal(response.status, 401);
+        assert.equal(response.body.success, false);
+
+        assert.equal(
+            response.body.error.code,
+            "ACCESS_TOKEN_MISSING"
+        );
+    });
+
+    test("rejects logout when access token is invalid", async () => {
+        const response = await request(service.app)
+            .post(LOGOUT_URL)
+            .set("Authorization", "Bearer invalid-access-token");
+
+        assert.equal(response.status, 401);
+        assert.equal(response.body.success, false);
+    });
+
+    test("rejects reuse of access token after logout", async () => {
+        const {
+            response: loginResponse,
+            sessionId
+        } = await createActiveMerchantSession();
+
+        const accessToken =
+            loginResponse.body.data.authentication.accessToken;
+
+        // First logout should succeed.
+        const firstLogoutResponse = await request(service.app)
+            .post(LOGOUT_URL)
+            .set("Authorization", `Bearer ${accessToken}`);
+
+        assert.equal(firstLogoutResponse.status, 200);
+
+        // The same access token must no longer authenticate.
+        const secondLogoutResponse = await request(service.app)
+            .post(LOGOUT_URL)
+            .set("Authorization", `Bearer ${accessToken}`);
+
+        assert.equal(secondLogoutResponse.status, 401);
+        assert.equal(secondLogoutResponse.body.success, false);
+
+        assert.equal(
+            secondLogoutResponse.body.error.code,
+            "SESSION_REVOKED"
+        );
+
+        const sessionResult = await pool.query(
+            `SELECT revoked_at
+             FROM public.merchant_sessions
+             WHERE id = $1`,
+            [sessionId]
+        );
+
+        assert.equal(sessionResult.rowCount, 1);
+        assert.ok(sessionResult.rows[0].revoked_at);
     });
 
     // ==================================================

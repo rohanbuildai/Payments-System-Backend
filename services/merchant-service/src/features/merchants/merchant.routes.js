@@ -4,6 +4,7 @@ const express = require("express");
 const router = express.Router();
 
 const { validateRequest } = require("../../middleware/validate-request");
+const { authenticateMerchant } = require("../../middleware/authenticate-merchant");
 
 const {
   merchantRegistrationSchema,
@@ -13,7 +14,8 @@ const {
 const {
   registerMerchant,
   loginMerchant,
-  refreshMerchant
+  refreshMerchant ,
+  logoutMerchant
 } = require("./merchant.controller");
 
 const apiKeyRoutes = require("../api-keys/api-key.routes");
@@ -33,6 +35,12 @@ router.post(
 router.post(
   "/refresh",
   refreshMerchant
+);
+
+router.post(
+    "/logout",
+    authenticateMerchant,
+    logoutMerchant
 );
 
 router.use("/:merchantId/api-keys", apiKeyRoutes);

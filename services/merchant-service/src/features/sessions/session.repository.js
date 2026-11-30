@@ -37,6 +37,29 @@ const createSession = async ({
     return result.rows[0] || null ;
 }
 
+const findSessionById = async ({
+    sessionId
+} , client = pool ) => {
+
+    const query = `
+    SELECT
+    id,
+    merchant_id,
+    created_at,
+    last_seen_at,
+    absolute_expires_at,
+    revoked_at
+    FROM merchant_sessions
+    WHERE id = $1
+    LIMIT 1;` ;
+
+    const values = [ sessionId ] ;
+
+    const result = await client.query( query , values ) ;
+
+    return result.rows[0] || null ;
+}
+
 
 const findSessionForUpdate = async ({
     sessionId
@@ -119,5 +142,6 @@ module.exports = {
     createSession ,
     findSessionForUpdate ,
     revokeSession ,
-    revokeAllMerchantSessions
+    revokeAllMerchantSessions ,
+    findSessionById
 }
