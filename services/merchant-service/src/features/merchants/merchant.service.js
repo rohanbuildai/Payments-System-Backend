@@ -1,8 +1,22 @@
 
 const { pool } = require("../../database/connection");
+
 const merchantRepository = require("./merchant.repository");
 const { MerchantError } = require("./errors/merchant.errors");
-const { hashPassword } = require("../../security/password/password.service");
+
+const { createAccessToken } = require("../../security/tokens/access-token.service") ;
+
+const {
+    hashPassword,
+    verifyPassword
+} = require("../../security/password/password.service");
+
+const {
+    getDummyPasswordHash
+} = require("../../security/password/dummy-password.service");
+
+const authService = require("../auth/auth.service");
+
 const { createLogger } = require("@payment-gateway/logger");
 
 const logger = createLogger({
@@ -52,7 +66,6 @@ const registerMerchant = async (merchantData) => {
         return merchant;
 
     } catch (error) {
-
         if (client && transactionStarted) {
             try {
                 await client.query("ROLLBACK");
@@ -85,13 +98,105 @@ const registerMerchant = async (merchantData) => {
         throw error;
 
     } finally {
-
         if (client) {
             client.release(destroyClient);
         }
     }
 };
 
+
+const loginMerchant = async (
+    merchantData,
+    { ipAddress, userAgent } = {}
+) => {
+    const existingMerchant =
+        await merchantRepository.findMerchantForLogin(merchantData.email);
+
+    const passwordHash = existingMerchant
+        ? existingMerchant.password_hash
+        : getDummyPasswordHash();
+
+    const isPasswordValid = await verifyPassword(
+        merchantData.password,
+        passwordHash
+    );
+
+    if (!isPasswordValid || !existingMerchant) {
+        throw new MerchantError(
+            "Invalid email or password",
+            "INVALID_CREDENTIALS",
+            401
+        );
+    }
+
+    const merchantResponse = {
+        id: existingMerchant.id,
+        businessName: existingMerchant.business_name,
+        contactName: existingMerchant.contact_name,
+        email: existingMerchant.email,
+        phone: existingMerchant.phone,
+        businessType: existingMerchant.business_type,
+        status: existingMerchant.status
+    };
+
+    let accessLevel;
+
+    switch (existingMerchant.status) {
+        case "ACTIVE":
+            accessLevel = "FULL";
+            break;
+
+        case "PENDING":
+            accessLevel = "ONBOARDING_ONLY";
+            break;
+
+        case "SUSPENDED":
+            throw new MerchantError(
+                "Your account is suspended, you cannot login",
+                "SUSPENDED_ACCOUNT",
+                403
+            );
+
+        case "REJECTED":
+            throw new MerchantError(
+                "Your account is rejected, you cannot login",
+                "REJECTED_ACCOUNT",
+                403
+            );
+
+        default:
+            throw new MerchantError(
+                "Invalid status",
+                "INVALID_STATUS",
+                403
+            );
+    }
+
+    const session = await authService.createMerchantSession({
+        merchantId: existingMerchant.id,
+        ipAddress,
+        userAgent
+    });
+
+    const accessToken = createAccessToken({
+        merchantId: existingMerchant.id,
+        sessionId: session.sessionId
+    });
+
+    return {
+        accessLevel,
+        merchant: merchantResponse,
+        authentication: {
+            accessToken,
+            sessionId: session.sessionId,
+            refreshToken: session.refreshToken,
+            refreshTokenExpiresAt: session.refreshTokenExpiresAt
+        }
+    };
+};
+
+
 module.exports = {
-    registerMerchant
+    registerMerchant,
+    loginMerchant
 };

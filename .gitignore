@@ -46,3 +46,4 @@ test-results/
 
 # Local infrastructure data
 infrastructure/data/
+*.pem

@@ -5,54 +5,73 @@ const env = require("./config/env");
 const { createMerchantApp } = require("./app");
 const { closeDatabaseConnection } = require("./database/connection");
 
+const {
+    initializeDummyPasswordHash
+} = require("./security/password/dummy-password.service");
+
 const logger = createLogger({
-  serviceName: "merchant-service",
-  level: env.LOG_LEVEL
+    serviceName: "merchant-service",
+    level: env.LOG_LEVEL
 });
 
-const service = createMerchantApp({ logger });
-
+let service = null;
 let isShuttingDown = false;
 
 async function shutdown(signal) {
-  if (isShuttingDown) {
-    return;
-  }
+    if (isShuttingDown) {
+        return;
+    }
 
-  isShuttingDown = true;
+    isShuttingDown = true;
 
-  try {
-    await service.shutdown(signal);
-    await closeDatabaseConnection();
+    try {
+        if (service) {
+            await service.shutdown(signal);
+        }
 
-    logger.info("Merchant Service shutdown completed");
-  } catch (error) {
-    logger.error(
-      { err: error },
-      "Merchant Service shutdown failed"
-    );
+        await closeDatabaseConnection();
 
-    process.exitCode = 1;
-  }
+        logger.info("Merchant Service shutdown completed");
+    } catch (error) {
+        logger.error(
+            { err: error },
+            "Merchant Service shutdown failed"
+        );
+
+        process.exitCode = 1;
+    }
 }
 
 process.once("SIGINT", () => shutdown("SIGINT"));
 process.once("SIGTERM", () => shutdown("SIGTERM"));
 
-service.start({ port: env.PORT }).catch(async (error) => {
-  logger.fatal(
-    { err: error },
-    "Merchant Service startup failed"
-  );
+async function startServer() {
+    try {
+        
+        await initializeDummyPasswordHash();
 
-  process.exitCode = 1;
+        logger.info("Dummy password hash initialized");
 
-  try {
-    await closeDatabaseConnection();
-  } catch (shutdownError) {
-    logger.error(
-      { err: shutdownError },
-      "Database cleanup after startup failure failed"
-    );
-  }
-});
+        service = createMerchantApp({ logger });
+
+        await service.start({ port: env.PORT });
+    } catch (error) {
+        logger.fatal(
+            { err: error },
+            "Merchant Service startup failed"
+        );
+
+        process.exitCode = 1;
+
+        try {
+            await closeDatabaseConnection();
+        } catch (shutdownError) {
+            logger.error(
+                { err: shutdownError },
+                "Database cleanup after startup failure failed"
+            );
+        }
+    }
+}
+
+startServer();

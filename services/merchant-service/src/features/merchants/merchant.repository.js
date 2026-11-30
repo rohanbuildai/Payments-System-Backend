@@ -99,9 +99,36 @@ const findMerchantById = async ( { merchantId } ) => {
     return result.rows[0] || null ;
 }
 
+const findMerchantForLogin = async ( email ) => {
+
+    const query = `
+        SELECT m.id ,
+               m.business_name ,
+               m.contact_name ,
+               m.email ,
+               m.phone ,
+               m.business_type ,
+               m.status ,
+               m.created_at ,
+               mc.merchant_id ,
+               mc.password_hash ,
+               mc.password_changed_at
+        FROM merchants m
+        INNER JOIN merchant_credentials mc
+        ON m.id = mc.merchant_id
+        WHERE m.email = $1`
+
+    const values = [ email ] ;
+
+    const result = await pool.query( query , values ) ;
+
+    return result.rows[0] || null ;
+}
+
 module.exports = {
     findMerchantByEmail ,
     createMerchant ,
     findMerchantById ,
-    createMerchantCredentials
+    createMerchantCredentials ,
+    findMerchantForLogin
 }

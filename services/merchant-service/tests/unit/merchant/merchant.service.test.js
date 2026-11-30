@@ -1,16 +1,29 @@
 
 const { test, assert } = require("@payment-gateway/testing");
+const argon2 = require("argon2");
+
 const { pool } = require("../../../src/database/connection");
 
-const merchantRepository = require("../../../src/features/merchants/merchant.repository");
+const merchantRepository = require(
+    "../../../src/features/merchants/merchant.repository"
+);
+
+const authService = require(
+    "../../../src/features/auth/auth.service"
+);
 
 const {
-    registerMerchant
+    registerMerchant,
+    loginMerchant
 } = require("../../../src/features/merchants/merchant.service");
 
 const {
     MerchantError
 } = require("../../../src/features/merchants/errors/merchant.errors");
+
+const {
+    verifyAccessToken
+} = require("../../../src/security/tokens/access-token.service");
 
 const merchantData = {
     business_name: "Tech Solutions",
@@ -20,6 +33,80 @@ const merchantData = {
     business_type: "Technology",
     password: "SecurePassword@123"
 };
+
+const loginData = {
+    email: merchantData.email,
+    password: merchantData.password
+};
+
+const requestContext = {
+    ipAddress: "127.0.0.1",
+    userAgent: "Mozilla/5.0"
+};
+
+const mockSession = {
+    sessionId: "22222222-2222-4222-8222-222222222222",
+    refreshToken: "mock-refresh-token",
+    refreshTokenExpiresAt: new Date("2026-12-06T10:00:00.000Z")
+};
+
+// Generate one inexpensive Argon2 test hash and reuse it.
+let testPasswordHashPromise;
+
+async function getTestPasswordHash() {
+    if (!testPasswordHashPromise) {
+        testPasswordHashPromise = argon2.hash(merchantData.password, {
+            type: argon2.argon2id,
+            memoryCost: 1024,
+            timeCost: 1,
+            parallelism: 1
+        });
+    }
+
+    return testPasswordHashPromise;
+}
+
+async function createExistingMerchant(status = "ACTIVE") {
+    return {
+        id: "merchant-uuid",
+        business_name: merchantData.business_name,
+        contact_name: merchantData.contact_name,
+        email: merchantData.email,
+        phone: merchantData.phone,
+        business_type: merchantData.business_type,
+        status,
+        password_hash: await getTestPasswordHash(),
+        password_changed_at: new Date()
+    };
+}
+
+// Validate the access token generated during login.
+function assertValidLoginAuthentication(authentication, merchantId) {
+    assert.equal(typeof authentication.accessToken, "string");
+    assert.ok(authentication.accessToken.length > 0);
+
+    assert.equal(authentication.sessionId, mockSession.sessionId);
+    assert.equal(authentication.refreshToken, mockSession.refreshToken);
+
+    assert.deepEqual(
+        authentication.refreshTokenExpiresAt,
+        mockSession.refreshTokenExpiresAt
+    );
+
+    const decodedToken = verifyAccessToken(authentication.accessToken);
+
+    assert.equal(decodedToken.merchantId, merchantId);
+    assert.equal(decodedToken.sessionId, mockSession.sessionId);
+
+    assert.equal(typeof decodedToken.tokenId, "string");
+    assert.equal(typeof decodedToken.issuedAt, "number");
+    assert.equal(typeof decodedToken.expiresAt, "number");
+
+    assert.equal(
+        decodedToken.expiresAt - decodedToken.issuedAt,
+        900
+    );
+}
 
 async function withRepositoryStubs(stubs, callback) {
     const originals = {};
@@ -35,6 +122,18 @@ async function withRepositoryStubs(stubs, callback) {
         for (const [methodName, original] of Object.entries(originals)) {
             merchantRepository[methodName] = original;
         }
+    }
+}
+
+async function withAuthServiceStub(implementation, callback) {
+    const original = authService.createMerchantSession;
+
+    authService.createMerchantSession = implementation;
+
+    try {
+        return await callback();
+    } finally {
+        authService.createMerchantSession = original;
     }
 }
 
@@ -73,8 +172,13 @@ function createFakeClient({ failRollback = false } = {}) {
     return { client, queries, releaseCalls };
 }
 
+// ============================================================
+// REGISTRATION TESTS
+// ============================================================
+
 test("rejects an email that already exists without opening a transaction", async () => {
     const { client, queries, releaseCalls } = createFakeClient();
+
     let connectCalled = false;
     let createMerchantCalled = false;
 
@@ -292,4 +396,205 @@ test("destroys the database client when rollback fails", async () => {
 
     assert.deepEqual(queries, ["BEGIN", "ROLLBACK"]);
     assert.deepEqual(releaseCalls, [true]);
+});
+
+// ============================================================
+// LOGIN TESTS
+// ============================================================
+
+test("allows ACTIVE merchant login and creates a session with FULL access", async () => {
+    const existingMerchant = await createExistingMerchant("ACTIVE");
+
+    let receivedSessionData;
+    let result;
+
+    await withRepositoryStubs({
+        findMerchantForLogin: async email => {
+            assert.equal(email, loginData.email);
+            return existingMerchant;
+        }
+    }, async () => {
+        await withAuthServiceStub(async data => {
+            receivedSessionData = data;
+            return mockSession;
+        }, async () => {
+            result = await loginMerchant(loginData, requestContext);
+        });
+    });
+
+    assert.equal(result.accessLevel, "FULL");
+    assert.equal(result.merchant.id, existingMerchant.id);
+    assert.equal(result.merchant.status, "ACTIVE");
+
+    assertValidLoginAuthentication(
+        result.authentication,
+        existingMerchant.id
+    );
+
+    assert.deepEqual(receivedSessionData, {
+        merchantId: existingMerchant.id,
+        ipAddress: requestContext.ipAddress,
+        userAgent: requestContext.userAgent
+    });
+
+    assert.equal(result.merchant.password_hash, undefined);
+    assert.equal(result.merchant.password_changed_at, undefined);
+});
+
+test("allows PENDING merchant login with ONBOARDING_ONLY access", async () => {
+    const existingMerchant = await createExistingMerchant("PENDING");
+
+    let sessionCreationCalled = false;
+    let result;
+
+    await withRepositoryStubs({
+        findMerchantForLogin: async () => existingMerchant
+    }, async () => {
+        await withAuthServiceStub(async () => {
+            sessionCreationCalled = true;
+            return mockSession;
+        }, async () => {
+            result = await loginMerchant(loginData, requestContext);
+        });
+    });
+
+    assert.equal(result.accessLevel, "ONBOARDING_ONLY");
+    assert.equal(result.merchant.status, "PENDING");
+
+    assertValidLoginAuthentication(
+        result.authentication,
+        existingMerchant.id
+    );
+
+    assert.equal(sessionCreationCalled, true);
+});
+
+test("rejects incorrect password without creating a session", async () => {
+    const existingMerchant = await createExistingMerchant("ACTIVE");
+
+    let sessionCreationCalled = false;
+
+    await withRepositoryStubs({
+        findMerchantForLogin: async () => existingMerchant
+    }, async () => {
+        await withAuthServiceStub(async () => {
+            sessionCreationCalled = true;
+            return mockSession;
+        }, async () => {
+            await assert.rejects(
+                loginMerchant({
+                    email: loginData.email,
+                    password: "IncorrectPassword@123"
+                }, requestContext),
+                error => {
+                    assert.ok(error instanceof MerchantError);
+                    assert.equal(error.code, "INVALID_CREDENTIALS");
+                    assert.equal(error.statusCode, 401);
+                    assert.equal(error.message, "Invalid email or password");
+                    return true;
+                }
+            );
+        });
+    });
+
+    assert.equal(sessionCreationCalled, false);
+});
+
+test("rejects SUSPENDED merchant without creating a session", async () => {
+    const existingMerchant = await createExistingMerchant("SUSPENDED");
+
+    let sessionCreationCalled = false;
+
+    await withRepositoryStubs({
+        findMerchantForLogin: async () => existingMerchant
+    }, async () => {
+        await withAuthServiceStub(async () => {
+            sessionCreationCalled = true;
+            return mockSession;
+        }, async () => {
+            await assert.rejects(
+                loginMerchant(loginData, requestContext),
+                error => {
+                    assert.ok(error instanceof MerchantError);
+                    assert.equal(error.code, "SUSPENDED_ACCOUNT");
+                    assert.equal(error.statusCode, 403);
+                    return true;
+                }
+            );
+        });
+    });
+
+    assert.equal(sessionCreationCalled, false);
+});
+
+test("rejects REJECTED merchant without creating a session", async () => {
+    const existingMerchant = await createExistingMerchant("REJECTED");
+
+    let sessionCreationCalled = false;
+
+    await withRepositoryStubs({
+        findMerchantForLogin: async () => existingMerchant
+    }, async () => {
+        await withAuthServiceStub(async () => {
+            sessionCreationCalled = true;
+            return mockSession;
+        }, async () => {
+            await assert.rejects(
+                loginMerchant(loginData, requestContext),
+                error => {
+                    assert.ok(error instanceof MerchantError);
+                    assert.equal(error.code, "REJECTED_ACCOUNT");
+                    assert.equal(error.statusCode, 403);
+                    return true;
+                }
+            );
+        });
+    });
+
+    assert.equal(sessionCreationCalled, false);
+});
+
+test("rejects an unknown merchant status without creating a session", async () => {
+    const existingMerchant = await createExistingMerchant("UNKNOWN");
+
+    let sessionCreationCalled = false;
+
+    await withRepositoryStubs({
+        findMerchantForLogin: async () => existingMerchant
+    }, async () => {
+        await withAuthServiceStub(async () => {
+            sessionCreationCalled = true;
+            return mockSession;
+        }, async () => {
+            await assert.rejects(
+                loginMerchant(loginData, requestContext),
+                error => {
+                    assert.ok(error instanceof MerchantError);
+                    assert.equal(error.code, "INVALID_STATUS");
+                    assert.equal(error.statusCode, 403);
+                    return true;
+                }
+            );
+        });
+    });
+
+    assert.equal(sessionCreationCalled, false);
+});
+
+test("propagates session creation errors during login", async () => {
+    const existingMerchant = await createExistingMerchant("ACTIVE");
+    const sessionError = new Error("Session creation failed");
+
+    await withRepositoryStubs({
+        findMerchantForLogin: async () => existingMerchant
+    }, async () => {
+        await withAuthServiceStub(async () => {
+            throw sessionError;
+        }, async () => {
+            await assert.rejects(
+                loginMerchant(loginData, requestContext),
+                error => error === sessionError
+            );
+        });
+    });
 });
