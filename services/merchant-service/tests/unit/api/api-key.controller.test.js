@@ -5,7 +5,6 @@ const assert = require("node:assert/strict");
 const apiKeyService = require("../../../src/features/api-keys/api-key.service");
 const apiKeyController = require("../../../src/features/api-keys/api-key.controller");
 
-
 // --------------------------------------------------
 // TEST HELPERS
 // --------------------------------------------------
@@ -29,6 +28,19 @@ const createResponse = () => {
   return res;
 };
 
+const createRequest = ({
+  merchantId = "merchant-123",
+  params = {},
+  body = {},
+  validatedQuery = {}
+} = {}) => ({
+  auth: {
+    merchantId
+  },
+  params,
+  body,
+  validatedQuery
+});
 
 // --------------------------------------------------
 // GENERATE API KEY TESTS
@@ -53,16 +65,17 @@ test("returns 201 for successful API key generation", async (t) => {
     }
   );
 
-  const req = {
+  const req = createRequest({
+    merchantId: "merchant-123",
     params: {
-      merchantId: "merchant-123"
+      merchantId: "merchant-456"
     },
     body: {
       name: "Development Key",
       environment: "TEST",
       expiresAt: null
     }
-  };
+  });
 
   const res = createResponse();
   const next = () => {};
@@ -78,6 +91,7 @@ test("returns 201 for successful API key generation", async (t) => {
     "pg_test_public123_secret"
   );
 
+  // Authenticated merchant ID must be used, not URL merchant ID.
   assert.deepEqual(receivedArguments, {
     merchantId: "merchant-123",
     name: "Development Key",
@@ -85,7 +99,6 @@ test("returns 201 for successful API key generation", async (t) => {
     expiresAt: null
   });
 });
-
 
 // --------------------------------------------------
 // GET API KEY BY ID TESTS
@@ -110,12 +123,13 @@ test("returns 200 when API key is retrieved successfully", async (t) => {
     }
   );
 
-  const req = {
+  const req = createRequest({
+    merchantId: "merchant-123",
     params: {
-      merchantId: "merchant-123",
+      merchantId: "merchant-456",
       keyId: "key-123"
     }
-  };
+  });
 
   const res = createResponse();
   const next = () => {};
@@ -125,7 +139,6 @@ test("returns 200 when API key is retrieved successfully", async (t) => {
   assert.equal(res.statusCode, 200);
   assert.equal(res.body.success, true);
   assert.equal(res.body.message, "API key retrieved successfully");
-
   assert.equal(res.body.data.apiKey.id, "key-123");
 
   assert.deepEqual(receivedArguments, {
@@ -134,12 +147,11 @@ test("returns 200 when API key is retrieved successfully", async (t) => {
   });
 });
 
-
 // --------------------------------------------------
 // GET ALL API KEYS TESTS
 // --------------------------------------------------
 
-test("returns 200 when merchant API keys are retrieved", async (t) => {
+test("returns 200 when authenticated merchant API keys are retrieved", async (t) => {
   let receivedArguments;
 
   const expectedKeys = [
@@ -164,12 +176,12 @@ test("returns 200 when merchant API keys are retrieved", async (t) => {
     }
   );
 
-  const req = {
+  const req = createRequest({
+    merchantId: "merchant-123",
     params: {
-      merchantId: "merchant-123"
-    },
-    validatedQuery: {}
-  };
+      merchantId: "merchant-456"
+    }
+  });
 
   const res = createResponse();
   const next = () => {};
@@ -179,7 +191,6 @@ test("returns 200 when merchant API keys are retrieved", async (t) => {
   assert.equal(res.statusCode, 200);
   assert.equal(res.body.success, true);
   assert.equal(res.body.message, "API keys retrieved successfully");
-
   assert.deepEqual(res.body.data.apiKeys, expectedKeys);
 
   assert.deepEqual(receivedArguments, {
@@ -188,7 +199,7 @@ test("returns 200 when merchant API keys are retrieved", async (t) => {
   });
 });
 
-test("passes API key filters from query parameters to service", async (t) => {
+test("passes API key filters from validated query to service", async (t) => {
   let receivedArguments;
 
   t.mock.method(
@@ -200,15 +211,16 @@ test("passes API key filters from query parameters to service", async (t) => {
     }
   );
 
-  const req = {
+  const req = createRequest({
+    merchantId: "merchant-123",
     params: {
-      merchantId: "merchant-123"
+      merchantId: "merchant-456"
     },
     validatedQuery: {
       environment: "TEST",
       status: "ACTIVE"
     }
-  };
+  });
 
   const res = createResponse();
   const next = () => {};
@@ -223,7 +235,6 @@ test("passes API key filters from query parameters to service", async (t) => {
     }
   });
 });
-
 
 // --------------------------------------------------
 // REVOKE API KEY TESTS
@@ -246,12 +257,13 @@ test("returns 200 when API key is revoked successfully", async (t) => {
     }
   );
 
-  const req = {
+  const req = createRequest({
+    merchantId: "merchant-123",
     params: {
-      merchantId: "merchant-123",
+      merchantId: "merchant-456",
       keyId: "key-123"
     }
-  };
+  });
 
   const res = createResponse();
   const next = () => {};
@@ -269,7 +281,6 @@ test("returns 200 when API key is revoked successfully", async (t) => {
   });
 });
 
-
 // --------------------------------------------------
 // ERROR HANDLING TESTS
 // --------------------------------------------------
@@ -285,15 +296,12 @@ test("forwards API key generation errors to Express", async (t) => {
     }
   );
 
-  const req = {
-    params: {
-      merchantId: "merchant-123"
-    },
+  const req = createRequest({
     body: {
       name: "Development Key",
       environment: "TEST"
     }
-  };
+  });
 
   const res = createResponse();
   let forwardedError;
@@ -318,12 +326,11 @@ test("forwards API key retrieval errors to Express", async (t) => {
     }
   );
 
-  const req = {
+  const req = createRequest({
     params: {
-      merchantId: "merchant-123",
       keyId: "unknown-key"
     }
-  };
+  });
 
   const res = createResponse();
   let forwardedError;
@@ -348,12 +355,9 @@ test("forwards API key listing errors to Express", async (t) => {
     }
   );
 
-  const req = {
-    params: {
-      merchantId: "merchant-123"
-    },
-    query: {}
-  };
+  const req = createRequest({
+    validatedQuery: {}
+  });
 
   const res = createResponse();
   let forwardedError;
@@ -378,12 +382,11 @@ test("forwards API key revocation errors to Express", async (t) => {
     }
   );
 
-  const req = {
+  const req = createRequest({
     params: {
-      merchantId: "merchant-123",
       keyId: "key-123"
     }
-  };
+  });
 
   const res = createResponse();
   let forwardedError;

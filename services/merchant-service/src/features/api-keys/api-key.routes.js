@@ -4,6 +4,7 @@ const express = require("express");
 const router = express.Router({ mergeParams: true });
 
 const { validateRequest } = require("../../middleware/validate-request");
+const { authenticateMerchant } = require("../../middleware/authenticate-merchant");
 
 const {
   generateApiKey,
@@ -21,6 +22,7 @@ const {
 
 router.post(
   "/",
+  authenticateMerchant,
   validateRequest(apiKeyParamsSchema, "params"),
   validateRequest(generateApiKeySchema, "body"),
   generateApiKey
@@ -28,6 +30,7 @@ router.post(
 
 router.get(
   "/",
+  authenticateMerchant,
   validateRequest(apiKeyParamsSchema, "params"),
   validateRequest(listApiKeysSchema, "query"),
   getApiKeysByMerchant
@@ -35,12 +38,14 @@ router.get(
 
 router.get(
   "/:keyId",
+  authenticateMerchant,
   validateRequest(apiKeyResourceParamsSchema, "params"),
   getApiKeyById
 );
 
 router.delete(
   "/:keyId",
+  authenticateMerchant,
   validateRequest(apiKeyResourceParamsSchema, "params"),
   revokeApiKey
 );
