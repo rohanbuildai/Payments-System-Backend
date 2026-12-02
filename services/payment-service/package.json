@@ -1,11 +1,26 @@
-﻿{
-    "version":  "1.0.0",
-    "name":  "@payment-gateway/payment-service",
-    "main":  "src/server.js",
-    "description":  "payment-service for the distributed payment gateway",
-    "scripts":  {
-                    "test":  "echo \"No tests configured yet\""
-                },
-    "type":  "commonjs",
-    "private":  true
+{
+  "name": "@payment-gateway/payment-service",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Payment Service for the distributed payment gateway",
+  "main": "src/server.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "echo \"No tests configured yet\"",
+    "db:migrate:create": "node-pg-migrate create --migrations-dir src/database/migrations --migration-file-language sql --migration-filename-format index",
+    "db:migrate:up": "node-pg-migrate up --migrations-dir src/database/migrations --database-url-var PAYMENT_DATABASE_URL --envPath ../../.env --migrations-table payment_service_migrations",
+    "db:migrate:down": "node-pg-migrate down --migrations-dir src/database/migrations --database-url-var PAYMENT_DATABASE_URL --envPath ../../.env --migrations-table payment_service_migrations",
+    "db:migrate:test:up": "node-pg-migrate up --migrations-dir src/database/migrations --database-url-var PAYMENT_TEST_DATABASE_URL --envPath ../../.env --migrations-table payment_service_migrations",
+    "db:migrate:test:down": "node-pg-migrate down --migrations-dir src/database/migrations --database-url-var PAYMENT_TEST_DATABASE_URL --envPath ../../.env --migrations-table payment_service_migrations"
+  },
+  "devDependencies": {
+    "node-pg-migrate": "^9.0.0"
+  },
+  "dependencies": {
+    "@payment-gateway/config": "^1.0.0",
+    "@payment-gateway/logger": "^1.0.0",
+    "pg": "^8.23.1"
+  }
 }
